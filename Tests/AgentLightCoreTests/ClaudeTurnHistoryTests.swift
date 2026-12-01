@@ -89,6 +89,29 @@ func claudeSessionMetadataAfterEnding() throws {
     #expect(fixture.proof() == nil)
 }
 
+@Test("Claude completion survives a linked prompt snapshot and current CLI bookkeeping")
+func claudeCLIPromptSnapshotEnding() throws {
+    let fixture = try ClaudeFixture()
+    defer { fixture.remove() }
+    let completed = try claudeEnding(error: false)
+    let snapshot = try claudeLine("attachment", time: 1_001, id: "snapshot", parent: "end",
+        extra: ["attachment": ["type": "prompt_snapshot", "systemPrompt": "opaque fixture"]])
+    let metadata = try claudeLine("permission-mode") + claudeLine("cost-state") + claudeLine("tools-used")
+    let summary = try claudeLine("system", time: 1_002, parent: "snapshot", extra: ["subtype": "stop_hook_summary"])
+    try fixture.write(completed + snapshot + summary + metadata)
+    #expect(fixture.proof()?.endedAt == 1_000)
+    #expect(fixture.proof(1_001) == nil)
+    try fixture.write(completed + snapshot + summary + metadata + claudeLine("api-request", time: 1_003))
+    #expect(fixture.proof() == nil)
+    try fixture.write(completed + snapshot + summary + metadata + claudeLine("user", time: 1_003, id: "new"))
+    #expect(fixture.proof() == nil)
+    try fixture.write(completed + claudeLine("attachment", time: 1_001, parent: "foreign",
+        extra: ["attachment": ["type": "prompt_snapshot"]]))
+    #expect(fixture.proof() == nil)
+    try fixture.write(completed + claudeLine("cost-state", session: "foreign"))
+    #expect(fixture.proof() == nil)
+}
+
 private func claudeLongTurn() throws -> String {
     var body = try claudeLine("user")
     var parent = "prompt"

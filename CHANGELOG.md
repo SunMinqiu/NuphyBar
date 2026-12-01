@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recognize native Claude CLI version executables and preserve verified completion across linked prompt snapshots and CLI bookkeeping metadata.
+
 - Preserve verified Claude completion across same-session mode and account ownership metadata.
 
 - Preserve verified Claude endings when a dequeue only writes a linked background task notification to the transcript.

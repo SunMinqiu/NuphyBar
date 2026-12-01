@@ -172,7 +172,7 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
                     guard event.sessionId == sessionID else { throw InvalidRecord.identity }
                 default:
                     if ["last-prompt", "ai-title", "atis-latch", "file-history-snapshot"].contains(event.type) { continue }
-                    if event.type == "mode" || event.type == "session-owner" {
+                    if ["mode", "session-owner", "permission-mode", "cost-state", "tools-used"].contains(event.type) {
                         guard event.sessionId == sessionID else { throw InvalidRecord.identity }
                         continue
                     }
@@ -203,6 +203,11 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
                 if ending != nil, event.type == "queue-operation", event.operation == "dequeue" {
                     // The next record distinguishes a transcript notification from a queued request.
                     pendingDequeue = time
+                    continue
+                }
+                if ending != nil, event.type == "attachment", event.attachmentType == "prompt_snapshot",
+                   let parent = event.parentUuid, chain.contains(parent), let uuid = event.uuid {
+                    chain.insert(uuid)
                     continue
                 }
                 ending = nil
@@ -276,14 +281,18 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
         let message: Message?
         let operation: String?
         let isTranscriptNotification: Bool
+        let attachmentType: String?
 
         private struct Origin: Decodable {
             let kind: String?
         }
+        private struct Attachment: Decodable {
+            let type: String?
+        }
 
         enum CodingKeys: String, CodingKey {
             case type, timestamp, sessionId, uuid, parentUuid, subtype, isSidechain, isApiErrorMessage, message
-            case operation, queueTranscriptOnly, origin, promptSource
+            case operation, queueTranscriptOnly, origin, promptSource, attachment
         }
         init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -298,6 +307,8 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
             message = ["assistant", "user"].contains(type)
                 ? try values.decodeIfPresent(Message.self, forKey: .message) : nil
             operation = type == "queue-operation" ? try values.decodeIfPresent(String.self, forKey: .operation) : nil
+            attachmentType = type == "attachment"
+                ? try values.decodeIfPresent(Attachment.self, forKey: .attachment)?.type : nil
             isTranscriptNotification = type == "user"
                 && message?.toolResults.isEmpty == true
                 && (try? values.decode(Bool.self, forKey: .queueTranscriptOnly)) == true

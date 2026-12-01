@@ -22,19 +22,29 @@ public struct AgentProcessOwner: Codable, Equatable, Sendable {
             let size = path.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
             guard size > 0 else { return nil }
             let name = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            let executable = URL(fileURLWithPath: name).lastPathComponent
-            let matches: Bool
-            switch provider {
-            case .codex: matches = executable == "codex" || executable == "Codex (Service)"
-            case .claudeCode: matches = executable == "claude" || executable == "claude-code"
-            default: matches = false
-            }
-            if matches { return identity(pid, info) }
+            if matchesExecutable(URL(fileURLWithPath: name), provider: provider) { return identity(pid, info) }
             let parent = Int32(info.pbi_ppid)
             guard parent != pid else { return nil }
             pid = parent
         }
         return nil
+    }
+
+    static func matchesExecutable(_ url: URL, provider: AgentProvider,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        let name = url.lastPathComponent
+        switch provider {
+        case .codex:
+            return name == "codex" || name == "Codex (Service)"
+        case .claudeCode:
+            if name == "claude" || name == "claude-code" { return true }
+            let versions = home.appending(path: ".local/share/claude/versions").standardizedFileURL
+            return url.deletingLastPathComponent().standardizedFileURL.path == versions.path
+                && name.range(of: #"^\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$"#,
+                    options: .regularExpression) != nil
+        default:
+            return false
+        }
     }
 
     public func status() -> AgentOwnerStatus {
