@@ -120,3 +120,50 @@ func implicitActivity() {
     #expect(board.presentation(now: 3).command == .complete)
     #expect(board.activeTasks.isEmpty)
 }
+
+@Test("log evidence ends a task only when it is newer than the task's start")
+func storeEvidenceRecovery() throws {
+    let dir = folder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let transcript = dir.appending(path: "t.jsonl")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data("x\n".utf8).write(to: transcript)
+    final class Box: @unchecked Sendable { var ending: ClaudeTranscriptEvidence.Ending? }
+    let box = Box()
+    let store = TaskStore(journal: TaskJournal(url: dir.appending(path: "events.ndjson")),
+                          snapshotURL: dir.appending(path: "tasks.json"), ownerStatus: { _ in .alive },
+                          evidence: .init(claude: { _, _ in box.ending }, codex: { _, _ in nil }))
+    try store.apply([event("c", .begin, at: 100, provider: .claudeCode, transcript: transcript.path)], now: 100)
+    box.ending = .init(reason: .completed, at: 90) // the previous request's ending
+    #expect(try store.reconcile(now: 101).ended.isEmpty)
+    box.ending = .init(reason: .completed, at: 120)
+    #expect(try store.reconcile(now: 121).ended.isEmpty) // file unchanged since the last look
+    try Data("x\ny\n".utf8).write(to: transcript)
+    let ended = try store.reconcile(now: 121).ended
+    #expect(ended.map(\.reason) == [.completed])
+    #expect(ended.first?.flashed == true)
+}
+
+@Test("Codex rollout evidence uses the latest lifecycle event of the active turn")
+func codexRolloutEvidence() throws {
+    let dir = folder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let url = dir.appending(path: "rollout.jsonl")
+    func line(_ type: String, _ turn: String, _ time: String) -> String {
+        #"{"timestamp":"\#(time)","type":"event_msg","payload":{"type":"\#(type)","turn_id":"\#(turn)"}}"#
+    }
+    let lines = [
+        line("task_started", "a", "2026-12-14T10:00:00.000Z"),
+        line("task_complete", "a", "2026-12-14T10:00:05.000Z"),
+        line("task_started", "b", "2026-12-14T10:01:00.000Z"),
+        #"{"timestamp":"2026-12-14T10:01:01.000Z","type":"response_item","payload":{"type":"message","turn_id":"b"}}"#,
+        line("turn_aborted", "b", "2026-12-14T10:01:09.000Z"),
+        line("task_started", "c", "2026-12-14T10:02:00.000Z"),
+    ]
+    try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    #expect(CodexRolloutEvidence.ending(rollout: url, turnID: "a")?.reason == .completed)
+    #expect(CodexRolloutEvidence.ending(rollout: url, turnID: "b")?.reason == .interrupted)
+    #expect(CodexRolloutEvidence.ending(rollout: url, turnID: "c") == nil)
+    #expect(CodexRolloutEvidence.ending(rollout: url, turnID: "missing") == nil)
+}

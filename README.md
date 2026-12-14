@@ -78,7 +78,7 @@ Installers preserve unrelated settings and refuse to overwrite unmarked files wi
 
 Agent hooks append one lifecycle event to a local journal, the menu-bar app turns the events into tasks, and the selected keyboard receives state commands only (no animation frames are streamed; NuPhy animations run in firmware and AULA shows stock solid colors). On app quit, NuphyBar sends a best-effort idle state to restore stock lighting.
 
-Active tasks have no fixed timeout so long jobs stay lit. When an owning agent process exits, NuphyBar ends its tasks automatically; if the process remains running without emitting a closing or interrupt event (for example after Esc in Claude Code), the light stays active until your next request in that session or until the agent exits.
+Active tasks have no fixed timeout so long jobs stay lit. When an owning agent process exits, NuphyBar ends its tasks automatically; if the process remains running without emitting a closing or interrupt event (for example after Esc in Claude Code), NuphyBar checks the agent's own session log in the background for an explicit ending newer than the request (Claude `end_turn`, interruption marker or API error; Codex `task_complete` or `turn_aborted`). Without such an ending the light stays active until your next request in that session or until the agent exits.
 
 **Keyboard → Recovery Diagnostics → Export** saves a bounded local diagnostic journal with hashed session identifiers and no prompt or transcript content. Physical validation progress for experimental keyboards is tracked in [Halo recovery validation](docs/recovery-validation.md) and [AULA validation](docs/aula-recovery-validation.md).
 

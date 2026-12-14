@@ -3,7 +3,8 @@ import Foundation
 // Task lifecycle core.
 //
 // A task is one user request: it begins with an explicit start signal from an
-// agent and ends with an explicit end signal or when its exact owning process exits.
+// agent and ends with an explicit end signal, when its exact owning process exits, or
+// with an explicit ending found in the agent's own log (fallback for lost end signals).
 // Nothing here ends a task because time has passed. The only timer is the
 // 15-second completion flash, which is presentation, not lifecycle.
 
@@ -213,6 +214,19 @@ public struct TaskBoard: Codable, Equatable, Sendable {
             ledger.lastEndedAt = max(ledger.lastEndedAt, event.at)
         }
         return (changed, ended)
+    }
+
+    /// Ends the active task of a session from recovery evidence (for example an
+    /// explicit ending found in the agent's own log). `at` is when the task ended.
+    @discardableResult
+    public mutating func endFromEvidence(_ key: AgentSessionKey, taskID: String? = nil, reason: TaskEndReason,
+                                         at: Double, now: Double) -> TaskEnded? {
+        guard var ledger = sessions[key], let active = ledger.active else { return nil }
+        if let taskID, let current = active.taskID, taskID != current { return nil }
+        guard at >= active.beganAt else { return nil }
+        let result = close(&ledger, key: key, reason: reason, at: at, now: now)
+        sessions[key] = ledger
+        return result
     }
 
     /// Ends every active task whose owning process has exited. Unknown status keeps the task.

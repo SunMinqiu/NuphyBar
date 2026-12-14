@@ -26,5 +26,6 @@ NuphyBar tracks tasks, not sessions. A task is one user request: it starts with 
 2. `HookEventMapper` produces a `TaskEvent`; `TaskJournal.append` writes one JSON line to `events-v3.ndjson` under a short `flock`; the hook posts the existing Darwin notification and exits.
 3. The app's engine reads the new lines, reduces them, saves the snapshot and compacts the journal after 256 KiB. Replaying the journal is idempotent.
 4. Every 5 seconds the engine also checks owners of active tasks; only a confirmed exit ends a task.
+5. Fallback for lost end signals: for each active Claude or Codex task whose transcript or rollout changed since the last look, the engine reads at most 4 MiB from the end of that file, off the main thread and outside any lock. It accepts only an explicit ending newer than the task's start: the latest main-session Claude conversation record being an `end_turn`/`stop_sequence` answer, an interruption marker or an API error; or Codex `task_complete`/`turn_aborted` for the active turn. Bookkeeping records are ignored rather than treated as work, and no ending keeps the task active.
 
 `state-v2.json` is no longer read or written.

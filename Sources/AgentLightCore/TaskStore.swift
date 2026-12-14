@@ -4,11 +4,24 @@ import Foundation
 ///
 /// Hook processes only append events to the journal. The store reads new events,
 /// reduces them into the in-memory board, persists a small snapshot so a restart
-/// resumes active tasks, and ends tasks whose owning process has exited.
+/// resumes active tasks, and runs evidence-based recovery for active tasks.
 public final class TaskStore {
     public struct Snapshot: Codable, Equatable {
         public var board: TaskBoard
         public var cursor: TaskJournal.Cursor?
+    }
+
+    public struct Evidence: Sendable {
+        public var claude: @Sendable (URL, String) -> ClaudeTranscriptEvidence.Ending?
+        public var codex: @Sendable (URL, String) -> ClaudeTranscriptEvidence.Ending?
+
+        public init(claude: @escaping @Sendable (URL, String) -> ClaudeTranscriptEvidence.Ending? = {
+                        ClaudeTranscriptEvidence.ending(transcript: $0, sessionID: $1) },
+                    codex: @escaping @Sendable (URL, String) -> ClaudeTranscriptEvidence.Ending? = {
+                        CodexRolloutEvidence.ending(rollout: $0, turnID: $1) }) {
+            self.claude = claude
+            self.codex = codex
+        }
     }
 
     public struct Change: Equatable, Sendable {
@@ -23,17 +36,22 @@ public final class TaskStore {
     public let journal: TaskJournal
     public let snapshotURL: URL
     private let ownerStatus: (AgentProcessOwner) -> AgentOwnerStatus
+    private let evidence: Evidence
     private let diagnostics: RecoveryDiagnostics?
     public private(set) var board = TaskBoard()
     private var cursor: TaskJournal.Cursor?
+    /// Last observed size and modification time of each evidence file.
+    private var evidenceStamps: [AgentSessionKey: String] = [:]
 
     public init(journal: TaskJournal = TaskJournal(),
                 snapshotURL: URL = TaskJournal.defaultDirectory.appending(path: "tasks-v3.json"),
                 ownerStatus: @escaping (AgentProcessOwner) -> AgentOwnerStatus = { $0.status() },
+                evidence: Evidence = Evidence(),
                 diagnostics: RecoveryDiagnostics? = nil) {
         self.journal = journal
         self.snapshotURL = snapshotURL
         self.ownerStatus = ownerStatus
+        self.evidence = evidence
         self.diagnostics = diagnostics
         if let data = try? Data(contentsOf: snapshotURL),
            let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
@@ -71,13 +89,34 @@ public final class TaskStore {
         return change
     }
 
-    /// Ends active tasks whose exact owning process has exited. Unknown status keeps the task.
+    /// Ends active tasks only with evidence: the exact owner exited, or (fallback for a lost
+    /// end signal) the agent's own log records an ending newer than the task's start. A log is
+    /// read only when it changed since the last look. No evidence keeps the task active.
     @discardableResult
     public func reconcile(now: Double) throws -> Change {
         var change = Change()
         let exited = board.endTasks(now: now, ownerStatus: ownerStatus)
         for ended in exited { log(ended, source: "owner-exit", now: now) }
         change.ended += exited
+
+        for (key, task) in board.activeTasks {
+            guard let path = task.transcriptPath, !path.isEmpty else { continue }
+            let url = URL(fileURLWithPath: path)
+            guard let stamp = Self.stamp(url), evidenceStamps[key] != stamp else { continue }
+            evidenceStamps[key] = stamp
+            let found: ClaudeTranscriptEvidence.Ending?
+            switch key.provider {
+            case .claudeCode: found = evidence.claude(url, key.sessionID)
+            case .codex: found = task.taskID.flatMap { evidence.codex(url, $0) }
+            default: found = nil
+            }
+            guard let found, found.at >= task.beganAt,
+                  let ended = board.endFromEvidence(key, taskID: task.taskID, reason: found.reason,
+                                                    at: found.at, now: now) else { continue }
+            log(ended, source: "log-evidence", now: now)
+            change.ended.append(ended)
+        }
+        evidenceStamps = evidenceStamps.filter { board.activeTasks[$0.key] != nil }
         if change.changed { try save() }
         return change
     }
@@ -126,6 +165,12 @@ public final class TaskStore {
                                                 withIntermediateDirectories: true)
         try data.write(to: snapshotURL, options: .atomic)
     }
+
+    private static func stamp(_ url: URL) -> String? {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let size = values.fileSize, let date = values.contentModificationDate else { return nil }
+        return "\(size):\(date.timeIntervalSince1970)"
+    }
 }
 
 /// Serializes all task state work off the main thread. The menu bar app owns one engine.
@@ -135,9 +180,10 @@ public actor TaskEngine {
     public init(journal: TaskJournal = TaskJournal(),
                 snapshotURL: URL = TaskJournal.defaultDirectory.appending(path: "tasks-v3.json"),
                 ownerStatus: @escaping @Sendable (AgentProcessOwner) -> AgentOwnerStatus = { $0.status() },
+                evidence: TaskStore.Evidence = TaskStore.Evidence(),
                 diagnostics: RecoveryDiagnostics? = nil) {
         store = TaskStore(journal: journal, snapshotURL: snapshotURL, ownerStatus: ownerStatus,
-                          diagnostics: diagnostics)
+                          evidence: evidence, diagnostics: diagnostics)
     }
 
     public func ingest(now: Double) throws -> TaskStore.Change {

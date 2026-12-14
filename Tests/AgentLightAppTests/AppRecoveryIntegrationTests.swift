@@ -44,11 +44,11 @@ private struct Harness {
     let journal: TaskJournal
     let app: AppModel
 
-    init() {
+    init(evidence: TaskStore.Evidence = TaskStore.Evidence(claude: { _, _ in nil }, codex: { _, _ in nil })) {
         journal = TaskJournal(url: folder.appending(path: "events.ndjson"))
         let owners = owners
         let engine = TaskEngine(journal: journal, snapshotURL: folder.appending(path: "tasks.json"),
-                                ownerStatus: { _ in owners.read() })
+                                ownerStatus: { _ in owners.read() }, evidence: evidence)
         let clock = clock, uptime = uptime
         app = AppModel(keyboard: keyboard, engine: engine, checkAccess: { .granted },
                        now: { clock.read() }, uptime: { uptime.read() }, diagnostics: RecoveryDiagnostics(),
@@ -192,4 +192,23 @@ func terminationSendsIdle() async {
     h.connect()
     h.app.prepareForTermination()
     #expect(await h.keyboard.sentIdleOnTermination)
+}
+
+@MainActor
+@Test("R6: a lost Claude ending (Esc) is recovered from the transcript and shown like a completion")
+func claudeMissingStopRecovered() async throws {
+    let transcript = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".jsonl")
+    defer { try? FileManager.default.removeItem(at: transcript) }
+    try Data("{}\n".utf8).write(to: transcript)
+    let found = TestClock<ClaudeTranscriptEvidence.Ending?>(nil)
+    let h = Harness(evidence: TaskStore.Evidence(claude: { _, _ in found.read() }, codex: { _, _ in nil }))
+    defer { h.cleanUp() }
+    try h.append(.claudeCode, "c", .begin, at: 99, transcript: transcript.path)
+    h.connect()
+    await h.waitForCommands(1)
+    found.set(.init(reason: .interrupted, at: 100))
+    try Data("{}\n{}\n".utf8).write(to: transcript) // the transcript changed
+    h.app.applyAgentStateIfChanged()
+    await h.waitForCommands(2)
+    #expect(await h.keyboard.commands == [.working, .complete])
 }

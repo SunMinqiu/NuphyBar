@@ -226,3 +226,21 @@ func nestingIgnoresSameAgent() {
     #expect(claudeInsideCodex.owner?.pid == 9)
     #expect(claudeInsideCodex.nested)
 }
+
+@Test("R6: recovery evidence ends the matching task; an old ending is not replayed as a flash")
+func evidenceEndings() {
+    var board = TaskBoard()
+    let key = AgentSessionKey(provider: .codex, sessionID: "s1")
+    board.apply(event(turn: "t1", .begin, at: 100), now: 100)
+    #expect(board.endFromEvidence(key, taskID: "other", reason: .completed, at: 120, now: 121) == nil)
+    #expect(board.endFromEvidence(key, taskID: "t1", reason: .completed, at: 99, now: 121) == nil)
+    let recent = board.endFromEvidence(key, taskID: "t1", reason: .interrupted, at: 120, now: 121)
+    #expect(recent?.flashed == true)
+    #expect(board.presentation(now: 121).command == .complete)
+
+    board.apply(event(turn: "t2", .begin, at: 200), now: 200)
+    let old = board.endFromEvidence(key, taskID: "t2", reason: .completed, at: 210, now: 500)
+    #expect(old?.flashed == false)
+    #expect(board.presentation(now: 500).command == .idle)
+}
+
